@@ -1,0 +1,7 @@
+.env
+/storage/logs/*
+/storage/private/*
+!/storage/logs/.gitkeep
+!/storage/private/.gitkeep
+*.log
+.DS_Store

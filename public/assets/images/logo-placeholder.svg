@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title desc">
+  <title id="title">PixiLeaf logo placeholder</title>
+  <desc id="desc">Replace this marked placeholder with the supplied PixiLeaf logo asset.</desc>
+  <rect x="3" y="3" width="90" height="90" rx="18" fill="#fff" stroke="#176B42" stroke-width="3"/>
+  <text x="48" y="43" text-anchor="middle" fill="#123D2B" font-family="Arial,sans-serif" font-size="12" font-weight="700">LOGO</text>
+  <text x="48" y="61" text-anchor="middle" fill="#607066" font-family="Arial,sans-serif" font-size="8">PLACEHOLDER</text>
+</svg>

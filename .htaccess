@@ -1,0 +1,6 @@
+Options -Indexes
+RewriteEngine On
+RewriteRule ^(?:app|database|storage|references|tests|bin|\.copilot)(?:/|$) - [F,END,NC]
+RewriteRule ^\.env(?:\..*)?$ - [F,END,NC]
+RewriteRule ^public(?:/|$) - [F,END,NC]
+RewriteRule ^(.*)$ public/$1 [END]

@@ -1,0 +1,92 @@
+<?php
+require_once dirname(__DIR__,2).'/app/config/bootstrap.php';
+require_once APP_PATH.'/config/database.php';
+require_once APP_PATH.'/services/razorpay.php';
+require_admin();$pdo=db();$error=null;
+if($_SERVER['REQUEST_METHOD']==='POST'){
+ verify_csrf();$id=(int)($_POST['order_id']??0);
+ if(($_POST['action']??'')==='collect-cod'){
+  $pdo->beginTransaction();
+  try{
+   if(!filter_var(getenv('ALLOW_COD')?:'false',FILTER_VALIDATE_BOOLEAN))throw new RuntimeException('COD is disabled.');
+   $orderQuery=$pdo->prepare('SELECT order_number,status,payment_status FROM orders WHERE id=? FOR UPDATE');$orderQuery->execute([$id]);$codOrder=$orderQuery->fetch();
+   $paymentQuery=$pdo->prepare("SELECT id FROM payments WHERE order_id=? AND provider='cod' AND status='pending' FOR UPDATE");$paymentQuery->execute([$id]);$codPayment=$paymentQuery->fetch();
+   if(!$codOrder||$codOrder['status']!=='delivered'||$codOrder['payment_status']!=='pending'||!$codPayment)throw new RuntimeException('Confirm COD only after delivery and collection are verified.');
+   $pdo->prepare("UPDATE payments SET status='paid',provider_payment_id=? WHERE id=?")->execute(['COD-'.$codOrder['order_number'],$codPayment['id']]);
+   $pdo->prepare("UPDATE orders SET payment_status='paid' WHERE id=?")->execute([$id]);
+   audit_admin('confirm_cod_collected','order',(string)$id);$pdo->commit();redirect('admin/orders.php?id='.$id);
+  }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();$error=$e->getMessage();}
+ }elseif(($_POST['action']??'')==='refund'){
+  $pdo->beginTransaction();
+  try{
+   $orderQuery=$pdo->prepare('SELECT order_number,payment_status FROM orders WHERE id=? FOR UPDATE');$orderQuery->execute([$id]);$orderForRefund=$orderQuery->fetch();
+   $paymentQuery=$pdo->prepare("SELECT id,provider_payment_id,amount_paise FROM payments WHERE order_id=? AND provider='razorpay' AND status='paid' ORDER BY id DESC LIMIT 1 FOR UPDATE");$paymentQuery->execute([$id]);$paymentForRefund=$paymentQuery->fetch();
+   if(!$orderForRefund||$orderForRefund['payment_status']!=='paid'||!$paymentForRefund||!$paymentForRefund['provider_payment_id'])throw new RuntimeException('Only a verified Razorpay payment can be refunded here.');
+   $sumQuery=$pdo->prepare("SELECT COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.amount')) AS UNSIGNED)),0) FROM payment_events WHERE payment_id=? AND event_type='refund.processed'");$sumQuery->execute([$paymentForRefund['id']]);$alreadyRefunded=(int)$sumQuery->fetchColumn();
+   $refundAmount=(int)$paymentForRefund['amount_paise']-$alreadyRefunded;
+   if($refundAmount<=0)throw new RuntimeException('This payment has already been fully refunded.');
+   $refundQuery=$pdo->prepare('SELECT id,status FROM refunds WHERE payment_id=? FOR UPDATE');$refundQuery->execute([$paymentForRefund['id']]);$existingRefund=$refundQuery->fetch();
+   if($existingRefund&&in_array($existingRefund['status'],['requested','pending'],true))throw new RuntimeException('A refund is already pending with the payment provider.');
+   if($existingRefund)$pdo->prepare("UPDATE refunds SET status='requested',provider_refund_id=NULL,amount_paise=? WHERE id=?")->execute([$refundAmount,$existingRefund['id']]);
+   else $pdo->prepare("INSERT INTO refunds(order_id,payment_id,amount_paise,status) VALUES(?,?,?,'requested')")->execute([$id,$paymentForRefund['id'],$refundAmount]);
+   $pdo->commit();
+   try{
+    $result=razorpay_request('POST','payments/'.rawurlencode($paymentForRefund['provider_payment_id']).'/refund',['amount'=>$refundAmount,'notes'=>['reason'=>'Admin requested refund']]);
+    $remoteStatus=($result['status']??'')==='failed'?'failed':'pending';
+    $pdo->prepare('UPDATE refunds SET provider_refund_id=?,status=? WHERE payment_id=?')->execute([$result['id']??null,$remoteStatus,$paymentForRefund['id']]);
+    audit_admin('request_refund','order',(string)$id,['provider_status'=>$remoteStatus]);
+    redirect('admin/orders.php?id='.$id);
+   }catch(Throwable $e){
+    $pdo->prepare("UPDATE refunds SET status='pending' WHERE payment_id=? AND status='requested'")->execute([$paymentForRefund['id']]);
+    audit_admin('refund_request_uncertain','order',(string)$id);
+    error_log('Razorpay refund request failed for order ID '.$id.': '.$e->getMessage());
+    $error='Refund status is uncertain. Check the Razorpay dashboard before retrying.';
+   }
+  }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();$error=$e->getMessage();}
+ }else{
+  $status=(string)($_POST['status']??'');$allowed=['confirmed','processing','shipped','delivered','cancelled'];
+  if(!in_array($status,$allowed,true))$error='Invalid order status.';
+  else{
+   $pdo->beginTransaction();
+   try{
+    $stmt=$pdo->prepare('SELECT order_number,status,payment_status,coupon_id FROM orders WHERE id=? FOR UPDATE');$stmt->execute([$id]);$order=$stmt->fetch();
+    if(!$order)throw new RuntimeException('Order not found.');
+    $codEnabled=filter_var(getenv('ALLOW_COD')?:'false',FILTER_VALIDATE_BOOLEAN);
+    if(in_array($status,['confirmed','processing','shipped','delivered'],true)&&$order['payment_status']!=='paid'&&!$codEnabled)throw new RuntimeException('Only paid orders or enabled COD orders may be fulfilled.');
+    if($status==='cancelled'&&$order['status']!=='cancelled'&&!in_array($order['status'],['shipped','delivered','refunded'],true)&&$order['payment_status']!=='paid'){
+     $reserved=$pdo->prepare('SELECT product_id,variant_id,quantity FROM order_items WHERE order_id=? FOR UPDATE');$reserved->execute([$id]);
+     foreach($reserved as $item){
+      if($item['variant_id']!==null)$pdo->prepare('UPDATE product_variants SET stock=stock+? WHERE id=?')->execute([$item['quantity'],$item['variant_id']]);
+      else $pdo->prepare('UPDATE products SET stock=stock+? WHERE id=?')->execute([$item['quantity'],$item['product_id']]);
+      $pdo->prepare('INSERT INTO inventory_movements(product_id,variant_id,admin_user_id,quantity_change,reason) VALUES(?,?,?,?,?)')->execute([$item['product_id'],$item['variant_id'],current_user()['id'],(int)$item['quantity'],'Released after admin cancellation']);
+     }
+     if($order['coupon_id']){$pdo->prepare('DELETE FROM coupon_redemptions WHERE order_id=?')->execute([$id]);$pdo->prepare('UPDATE coupons SET used_count=GREATEST(used_count-1,0) WHERE id=?')->execute([$order['coupon_id']]);}
+     $pdo->prepare("UPDATE payments SET status='cancelled' WHERE order_id=? AND status IN ('created','pending')")->execute([$id]);
+    }
+    $pdo->prepare("UPDATE orders SET status=?,payment_status=IF(?='cancelled' AND payment_status<>'paid','cancelled',payment_status),reservation_expires_at=IF(?='cancelled',NULL,reservation_expires_at) WHERE id=?")->execute([$status,$status,$status,$id]);
+    if($status==='shipped'){
+     $tracking=trim((string)($_POST['tracking_number']??''));$carrier=trim((string)($_POST['carrier']??''));$trackingUrl=trim((string)($_POST['tracking_url']??''));
+     if($trackingUrl!==''&&(!filter_var($trackingUrl,FILTER_VALIDATE_URL)||!str_starts_with($trackingUrl,'https://')))throw new RuntimeException('Enter a valid HTTPS tracking URL.');
+     $pdo->prepare("INSERT INTO shipments(order_id,carrier,tracking_number,tracking_url,status,shipped_at) VALUES(?,?,?,?, 'shipped',NOW()) ON DUPLICATE KEY UPDATE carrier=VALUES(carrier),tracking_number=VALUES(tracking_number),tracking_url=VALUES(tracking_url),status='shipped',shipped_at=NOW()")->execute([$id,$carrier?:null,$tracking?:null,$trackingUrl?:null]);
+    }
+    if($status==='delivered')$pdo->prepare("UPDATE shipments SET status='delivered',delivered_at=NOW() WHERE order_id=?")->execute([$id]);
+    if($status==='cancelled')$pdo->prepare("UPDATE shipments SET status='cancelled' WHERE order_id=?")->execute([$id]);
+    audit_admin('status_change','order',(string)$id,['status'=>$status]);$pdo->commit();redirect('admin/orders.php?id='.$id);
+   }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();$error=$e->getMessage();}
+  }
+ }
+}
+$id=(int)($_GET['id']??0);$selected=null;
+if($id){$q=$pdo->prepare('SELECT o.*,u.name customer_name,u.email customer_email,u.phone customer_phone FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=?');$q->execute([$id]);$selected=$q->fetch();}
+$orders=$pdo->query('SELECT o.id,o.order_number,o.status,o.payment_status,o.total_paise,o.created_at,u.name customer_name FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.id DESC LIMIT 100')->fetchAll();
+render_header('Orders admin','Manage fulfillment and tracking.',false);
+?>
+<div class="wrap page-intro"><h1>Orders</h1><a href="<?= e(url('admin/index.php')) ?>">← Dashboard</a></div><div class="wrap"><?php if($error): ?><p class="alert" role="alert"><?= e($error) ?></p><?php endif ?>
+<?php if($selected): $address=json_decode($selected['shipping_address_snapshot'],true)?:[];$items=$pdo->prepare('SELECT * FROM order_items WHERE order_id=?');$items->execute([$id]);$refundQuery=$pdo->prepare('SELECT r.*,p.provider,p.id payment_id,p.amount_paise payment_amount FROM refunds r JOIN payments p ON p.id=r.payment_id WHERE r.order_id=? ORDER BY r.id DESC LIMIT 1');$refundQuery->execute([$id]);$refund=$refundQuery->fetch();$refundedTotal=0;if($refund){$sum=$pdo->prepare("SELECT COALESCE(SUM(CAST(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.amount')) AS UNSIGNED)),0) FROM payment_events WHERE payment_id=? AND event_type='refund.processed'");$sum->execute([$refund['payment_id']]);$refundedTotal=(int)$sum->fetchColumn();} ?>
+<section class="panel"><h2><?= e($selected['order_number']) ?></h2><p><?= e($selected['customer_name']) ?> · <?= e($selected['customer_email']) ?> · <?= e($selected['customer_phone']??'') ?></p><p>Status: <?= e($selected['status']) ?> · Payment: <?= e($selected['payment_status']) ?> · <?= e(money((int)$selected['total_paise'])) ?></p><p><?= e($address['recipient_name']??'') ?>, <?= e($address['line1']??'') ?>, <?= e($address['city']??'') ?>, <?= e($address['state']??'') ?> <?= e($address['postal_code']??'') ?></p><?php foreach($items as $item): ?><div><?= e($item['sku_snapshot']) ?> · <?= e($item['name_snapshot']) ?> × <?= (int)$item['quantity'] ?> · <?= e(money((int)$item['line_total_paise'])) ?></div><?php endforeach ?>
+<form method="post" class="form-grid" style="margin-top:1rem"><?= csrf_field() ?><input type="hidden" name="order_id" value="<?= $id ?>"><div class="field"><label for="status">Fulfillment status</label><select name="status" id="status"><?php foreach(['confirmed','processing','shipped','delivered','cancelled'] as $s): ?><option value="<?= e($s) ?>" <?= $selected['status']===$s?'selected':'' ?>><?= e($s) ?></option><?php endforeach ?></select></div><div class="field"><label for="carrier">Carrier (when shipping)</label><input id="carrier" name="carrier"></div><div class="field"><label for="tracking_number">Tracking number</label><input id="tracking_number" name="tracking_number"></div><div class="field"><label for="tracking_url">Tracking URL (HTTPS recommended)</label><input id="tracking_url" name="tracking_url" type="url"></div><div class="field field-wide"><button>Update fulfillment</button></div></form>
+<?php if($refund): ?><p>Latest refund status: <?= e($refund['status']) ?> · <?= e(money((int)$refund['amount_paise'])) ?> · refunded total <?= e(money($refundedTotal)) ?></p><?php endif ?>
+<?php if(filter_var(getenv('ALLOW_COD')?:'false',FILTER_VALIDATE_BOOLEAN)&&$selected['status']==='delivered'&&$selected['payment_status']==='pending'): ?><form method="post" data-confirm="Confirm the COD amount was actually collected at delivery?"><?= csrf_field() ?><input type="hidden" name="action" value="collect-cod"><input type="hidden" name="order_id" value="<?= $id ?>"><button>Confirm COD collected</button></form><?php endif ?>
+<?php if($selected['payment_status']==='paid'&&(!$refund||!in_array($refund['status'],['requested','pending'],true))&&(!$refund||$refundedTotal<(int)$refund['payment_amount'])): ?><form method="post" data-confirm="Request the remaining Razorpay refund amount?"><?= csrf_field() ?><input type="hidden" name="action" value="refund"><input type="hidden" name="order_id" value="<?= $id ?>"><button class="button-secondary">Request remaining refund</button></form><?php endif ?>
+<p>Payment status changes only after verified payment or refund events. COD stays unpaid until collected.</p></section><?php endif ?>
+<section class="panel"><h2>Recent orders</h2><div class="table-scroll"><table class="cart-table"><thead><tr><th>Order</th><th>Customer</th><th>Status</th><th>Payment</th><th>Total</th><th>Created</th></tr></thead><tbody><?php foreach($orders as $o): ?><tr><td><a href="?id=<?= (int)$o['id'] ?>"><?= e($o['order_number']) ?></a></td><td><?= e($o['customer_name']) ?></td><td><?= e($o['status']) ?></td><td><?= e($o['payment_status']) ?></td><td><?= e(money((int)$o['total_paise'])) ?></td><td><?= e($o['created_at']) ?></td></tr><?php endforeach ?></tbody></table></div></section></div><?php render_footer(); ?>

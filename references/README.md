@@ -1,0 +1,1 @@
+No `Pixileaf.pdf` or supplied logo/photo assets were present when the workspace was inspected. Replace `public/assets/images/logo-placeholder.svg` with the supplied logo and replace the clearly marked SVG plant placeholders with licensed or owner-supplied plant photographs. Do not use unrelated imagery.

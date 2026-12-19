@@ -1,0 +1,2 @@
+<?php http_response_code(500); ?>
+<!doctype html><html lang="en-IN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Something went wrong | PixiLeaf</title><link rel="stylesheet" href="/assets/css/site.css"></head><body><main class="wrap page-intro empty-state"><h1>We’re tending to a small hiccup.</h1><p>Please try again shortly. If the problem continues, contact PixiLeaf support.</p><a class="button" href="/index.php">Return home</a></main></body></html>

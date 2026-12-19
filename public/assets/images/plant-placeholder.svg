@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480" role="img" aria-labelledby="title desc">
+  <title id="title">Plant photo placeholder</title><desc id="desc">Replace with a licensed or supplied photo of this plant.</desc>
+  <rect width="640" height="480" fill="#eef3e9"/>
+  <path d="M317 333c-4-91 4-151 52-209 5 76-5 137-52 209Zm-8-28c-6-76-41-117-106-145 10 69 44 117 106 145Zm18-68c15-46 54-74 111-84-17 49-54 76-111 84Z" fill="#93b98d"/>
+  <path d="M224 332h192l-22 104H246z" fill="#c88961"/><path d="M216 324h208v22H216z" fill="#ae704e"/>
+  <text x="320" y="465" text-anchor="middle" fill="#45624c" font-family="Arial,sans-serif" font-size="16">DEMO ARTWORK · REPLACE WITH A PLANT PHOTO</text>
+</svg>

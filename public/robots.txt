@@ -1,0 +1,15 @@
+User-agent: *
+Disallow: /admin/
+Disallow: /account/
+Disallow: /checkout.php
+Disallow: /payment.php
+Disallow: /order-success.php
+Disallow: /cart.php
+Disallow: /wishlist.php
+Disallow: /addresses.php
+Disallow: /login.php
+Disallow: /register.php
+Disallow: /forgot-password.php
+Disallow: /reset-password.php
+Disallow: /track-order.php
+Sitemap: https://pixileaf.in/sitemap.xml

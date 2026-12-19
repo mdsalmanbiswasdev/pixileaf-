@@ -1,0 +1,80 @@
+<?php
+require_once dirname(__DIR__,2).'/app/config/bootstrap.php';
+require_once APP_PATH.'/config/database.php';
+require_admin();
+$pdo=db();$error=null;$edit=null;
+if($_SERVER['REQUEST_METHOD']==='POST'){
+ verify_csrf();$action=(string)($_POST['action']??'');
+ if($action==='archive'){
+  $id=(int)($_POST['id']??0);$pdo->prepare('UPDATE products SET is_active=0 WHERE id=?')->execute([$id]);audit_admin('archive','product',(string)$id);redirect('admin/products.php');
+ }
+ if($action==='save'){
+  $id=(int)($_POST['id']??0);$name=trim((string)($_POST['name']??''));$sku=strtoupper(trim((string)($_POST['sku']??'')));$slug=strtolower(trim((string)($_POST['slug']??'')));
+  if($slug==='')$slug=trim(preg_replace('/[^a-z0-9]+/','-',strtolower($name))??'','-');
+  $price=price_to_paise((string)($_POST['price']??''));$compareRaw=trim((string)($_POST['compare_at']??''));$compare=$compareRaw===''?null:price_to_paise($compareRaw);
+  $stock=filter_var($_POST['stock']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>0,'max_range'=>1000000]]);
+  $weightRaw=trim((string)($_POST['weight_grams']??''));$weight=$weightRaw===''?null:filter_var($weightRaw,FILTER_VALIDATE_INT,['options'=>['min_range'=>0,'max_range'=>2147483647]]);
+  $category=(int)($_POST['category_id']??0);$active=isset($_POST['is_active'])?1:0;$isDemo=isset($_POST['verified_for_sale'])?0:1;
+  $botanical=trim((string)($_POST['botanical_name']??''));$description=trim((string)($_POST['description']??''));$height=trim((string)($_POST['height_cm']??''));$potSize=trim((string)($_POST['pot_size']??''));$variant=trim((string)($_POST['variant']??''));$sunlight=trim((string)($_POST['care_sunlight']??''));$watering=trim((string)($_POST['care_watering']??''));
+  $imageAlt=trim((string)($_POST['image_alt']??''));$stockReason=trim((string)($_POST['stock_reason']??''));
+  if($name===''||mb_strlen($name)>180||!preg_match('/^[A-Z0-9_-]{2,80}$/',$sku)||!preg_match('/^[a-z0-9]+(?:-[a-z0-9]+)*$/',$slug)||$price===null||($compareRaw!==''&&($compare===null||$compare<=$price))||$stock===false||($weightRaw!==''&&$weight===false)||mb_strlen($botanical)>180||mb_strlen($description)>60000||mb_strlen($height)>80||mb_strlen($potSize)>80||mb_strlen($variant)>120||mb_strlen($sunlight)>180||mb_strlen($watering)>180||mb_strlen($imageAlt)>220||mb_strlen($stockReason)>220)$error='Check the product name, SKU, slug, prices, stock and field lengths.';
+  else{
+   $pdo->beginTransaction();
+   try{
+    if($id){
+     $old=$pdo->prepare('SELECT stock FROM products WHERE id=? FOR UPDATE');$old->execute([$id]);$existing=$old->fetch();
+     if(!$existing)throw new RuntimeException('Product not found.');
+     $pdo->prepare('UPDATE products SET category_id=?,sku=?,name=?,slug=?,botanical_name=?,description=?,price_paise=?,compare_at_paise=?,stock=?,weight_grams=?,height_cm=?,pot_size=?,variant=?,care_sunlight=?,care_watering=?,is_active=?,is_demo=?,is_featured=? WHERE id=?')
+      ->execute([$category?:null,$sku,$name,$slug,$botanical?:null,$description?:null,$price,$compare,$stock,$weight,$height?:null,$potSize?:null,$variant?:null,$sunlight?:null,$watering?:null,$active,$isDemo,isset($_POST['is_featured'])?1:0,$id]);
+     $productId=$id;$change=(int)$stock-(int)$existing['stock'];
+    }else{
+     $pdo->prepare('INSERT INTO products(category_id,sku,name,slug,botanical_name,description,price_paise,compare_at_paise,stock,weight_grams,height_cm,pot_size,variant,care_sunlight,care_watering,is_active,is_demo,is_featured) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      ->execute([$category?:null,$sku,$name,$slug,$botanical?:null,$description?:null,$price,$compare,$stock,$weight,$height?:null,$potSize?:null,$variant?:null,$sunlight?:null,$watering?:null,$active,$isDemo,isset($_POST['is_featured'])?1:0]);
+     $productId=(int)$pdo->lastInsertId();$change=(int)$stock;
+    }
+    if($change!==0)$pdo->prepare('INSERT INTO inventory_movements(product_id,admin_user_id,quantity_change,reason) VALUES(?,?,?,?)')->execute([$productId,current_user()['id'],$change,trim((string)($_POST['stock_reason']??'Admin stock adjustment'))?:'Admin stock adjustment']);
+    if(isset($_FILES['images'])&&is_array($_FILES['images']['name'])){
+     $allowed=['image/jpeg'=>'jpg','image/png'=>'png','image/webp'=>'webp'];
+     $dir=dirname(__DIR__).'/assets/images/uploads';
+     if(!is_dir($dir)&&!mkdir($dir,0750,true)&&!is_dir($dir))throw new RuntimeException('Could not create image storage directory.');
+     $finfo=new finfo(FILEINFO_MIME_TYPE);
+     foreach($_FILES['images']['tmp_name'] as $index=>$tmp){
+      $uploadError=$_FILES['images']['error'][$index]??UPLOAD_ERR_NO_FILE;
+      if($uploadError===UPLOAD_ERR_NO_FILE)continue;
+      if($uploadError!==UPLOAD_ERR_OK||($_FILES['images']['size'][$index]??0)>5*1024*1024||!is_uploaded_file($tmp))throw new RuntimeException('Each product image must be under 5 MB and upload successfully.');
+      $mime=$finfo->file($tmp);
+      if(!isset($allowed[$mime])||!getimagesize($tmp))throw new RuntimeException('Only real JPEG, PNG or WebP image files are accepted.');
+      $filename=bin2hex(random_bytes(16)).'.'.$allowed[$mime];
+      if(!move_uploaded_file($tmp,$dir.'/'.$filename))throw new RuntimeException('Could not store uploaded image.');
+      $primary=isset($_POST['primary_first'])&&(int)$index===0;
+      if($primary)$pdo->prepare('UPDATE product_images SET is_primary=0 WHERE product_id=?')->execute([$productId]);
+      $pdo->prepare('INSERT INTO product_images(product_id,image_path,alt_text,is_primary,sort_order) VALUES(?,?,?,?,?)')->execute([$productId,'/assets/images/uploads/'.$filename,$imageAlt?:$name,$primary?1:0,$index]);
+     }
+    }
+    audit_admin($id?'update':'create','product',(string)$productId,['sku'=>$sku]);$pdo->commit();redirect('admin/products.php');
+   }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();$error=$e instanceof RuntimeException?$e->getMessage():'Could not save product. Check SKU and slug are unique.';}
+  }
+ }
+}
+if($error!==null&&($_POST['action']??'')==='save'){$edit=['id'=>(int)($_POST['id']??0)];}
+elseif(isset($_GET['edit'])&&ctype_digit((string)$_GET['edit'])){$q=$pdo->prepare('SELECT * FROM products WHERE id=?');$q->execute([(int)$_GET['edit']]);$edit=$q->fetch();}
+$products=$pdo->query('SELECT p.id,p.sku,p.name,p.price_paise,p.stock,p.is_active,p.is_demo,c.name category_name FROM products p LEFT JOIN categories c ON c.id=p.category_id ORDER BY p.id DESC LIMIT 200')->fetchAll();
+$categories=$pdo->query('SELECT id,name FROM categories WHERE is_active=1 ORDER BY name')->fetchAll();
+render_header('Products admin','Manage PixiLeaf products.',false);
+?>
+<div class="wrap page-intro"><span class="eyebrow">Admin</span><h1>Products</h1><a href="<?= e(url('admin/index.php')) ?>">← Dashboard</a></div><div class="wrap">
+<?php if($error): ?><p class="alert" role="alert"><?= e($error) ?></p><?php endif ?>
+<section class="panel"><h2><?= !empty($edit['id'])?'Edit product':'Create product' ?></h2><form method="post" enctype="multipart/form-data" class="form-grid"><?= csrf_field() ?><input type="hidden" name="action" value="save"><input type="hidden" name="id" value="<?= (int)($edit['id']??0) ?>">
+<?php $vals=['name'=>'Name','sku'=>'SKU','slug'=>'Slug (lowercase with dashes)','botanical_name'=>'Botanical name','price'=>'Price in INR (e.g. 299.00)','compare_at'=>'Compare-at price INR','stock'=>'Stock','weight_grams'=>'Weight in grams','height_cm'=>'Height','pot_size'=>'Pot size','variant'=>'Variant','care_sunlight'=>'Sunlight guidance','care_watering'=>'Watering guidance']; foreach($vals as $key=>$label): $value=isset($_POST[$key])?(string)$_POST[$key]:match($key){'price'=>isset($edit['price_paise'])?paise_decimal((int)$edit['price_paise']):'','compare_at'=>isset($edit['compare_at_paise'])&&$edit['compare_at_paise']!==null?paise_decimal((int)$edit['compare_at_paise']):'',default=>$edit[$key]??''}; ?><div class="field"><label for="<?= e($key) ?>"><?= e($label) ?></label><input id="<?= e($key) ?>" name="<?= e($key) ?>" value="<?= e($value) ?>" <?= in_array($key,['name','sku','price','stock'])?'required':'' ?>></div><?php endforeach ?>
+<div class="field"><label for="category_id">Category</label><select id="category_id" name="category_id"><option value="">Uncategorized</option><?php foreach($categories as $cat): ?><option value="<?= (int)$cat['id'] ?>" <?= (int)($_POST['category_id']??$edit['category_id']??0)===(int)$cat['id']?'selected':'' ?>><?= e($cat['name']) ?></option><?php endforeach ?></select></div>
+<div class="field field-wide"><label for="description">Description</label><textarea id="description" name="description" rows="4"><?= e($edit['description']??($_POST['description']??'')) ?></textarea></div>
+<div class="field"><label for="images">Product images (JPEG, PNG, WebP; up to 5 MB each)</label><input id="images" name="images[]" type="file" accept="image/jpeg,image/png,image/webp" multiple></div>
+<div class="field"><label for="image_alt">Image alt text</label><input id="image_alt" name="image_alt" value="<?= e($_POST['image_alt']??'') ?>"></div>
+<div class="field"><label><input type="checkbox" name="primary_first" value="1" <?= isset($_POST['primary_first'])?'checked':'' ?>> Make first uploaded image primary</label></div>
+<div class="field"><label for="stock_reason">Inventory reason</label><input id="stock_reason" name="stock_reason" value="<?= e($_POST['stock_reason']??'Admin stock adjustment') ?>"></div>
+<div class="field"><label><input type="checkbox" name="is_active" value="1" <?= isset($_POST['action'])? (isset($_POST['is_active'])?'checked':''):(!isset($edit['is_active'])||(int)$edit['is_active']===1?'checked':'') ?>> Active and visible</label></div>
+<div class="field"><label><input type="checkbox" name="verified_for_sale" value="1" <?= isset($_POST['action'])? (isset($_POST['verified_for_sale'])?'checked':''):(!empty($edit['is_demo'])? '':'checked') ?>> Verified and approved for sale (otherwise this product cannot be purchased)</label></div>
+<div class="field"><label><input type="checkbox" name="is_featured" value="1" <?= isset($_POST['action'])? (isset($_POST['is_featured'])?'checked':''):(!empty($edit['is_featured'])?'checked':'') ?>> Feature on homepage</label></div>
+<div class="field field-wide"><button>Save product</button></div></form></section>
+<section class="panel"><h2>Current products</h2><div class="table-scroll"><table class="cart-table"><thead><tr><th>SKU</th><th>Name</th><th>Category</th><th>Price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody><?php foreach($products as $p): ?><tr><td><?= e($p['sku']) ?></td><td><?= e($p['name']) ?></td><td><?= e($p['category_name']??'—') ?></td><td><?= e(money((int)$p['price_paise'])) ?></td><td><?= (int)$p['stock'] ?></td><td><?= $p['is_active']?'Active':'Archived' ?><?= $p['is_demo']?' · Demo/not purchasable':' · Verified for sale' ?></td><td><a href="?edit=<?= (int)$p['id'] ?>">Edit</a> · <a href="<?= e(url('admin/variants.php?product_id='.(int)$p['id'])) ?>">Variants</a><?php if($p['is_active']): ?><form method="post" style="display:inline" data-confirm="Archive this product?"><?= csrf_field() ?><input type="hidden" name="action" value="archive"><input type="hidden" name="id" value="<?= (int)$p['id'] ?>"><button class="button-secondary button-small">Archive</button></form><?php endif ?></td></tr><?php endforeach ?></tbody></table></div></section></div>
+<?php render_footer(); ?>

@@ -1,0 +1,174 @@
+CREATE DATABASE IF NOT EXISTS pixileaf CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE pixileaf;
+
+CREATE TABLE roles (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50) NOT NULL UNIQUE);
+CREATE TABLE users (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(160) NOT NULL, email VARCHAR(190) NOT NULL UNIQUE,
+  phone VARCHAR(20) NULL, password_hash VARCHAR(255) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP
+);
+CREATE TABLE user_roles (user_id BIGINT UNSIGNED NOT NULL, role_id BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY(user_id,role_id), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY(role_id) REFERENCES roles(id) ON DELETE CASCADE);
+CREATE TABLE addresses (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, recipient_name VARCHAR(160) NOT NULL,
+  phone VARCHAR(20) NOT NULL, line1 VARCHAR(220) NOT NULL, line2 VARCHAR(220) NULL, city VARCHAR(100) NOT NULL,
+  state VARCHAR(100) NOT NULL, postal_code CHAR(6) NOT NULL, label VARCHAR(50) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX(user_id), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE categories (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, parent_id BIGINT UNSIGNED NULL, name VARCHAR(120) NOT NULL,
+  slug VARCHAR(140) NOT NULL UNIQUE, description TEXT NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  INDEX(parent_id), FOREIGN KEY(parent_id) REFERENCES categories(id) ON DELETE SET NULL
+);
+CREATE TABLE products (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, category_id BIGINT UNSIGNED NULL, sku VARCHAR(80) NOT NULL UNIQUE,
+  name VARCHAR(180) NOT NULL, slug VARCHAR(200) NOT NULL UNIQUE, botanical_name VARCHAR(180) NULL,
+  description TEXT NULL, price_paise BIGINT UNSIGNED NOT NULL, compare_at_paise BIGINT UNSIGNED NULL,
+  stock INT UNSIGNED NOT NULL DEFAULT 0, weight_grams INT UNSIGNED NULL, height_cm VARCHAR(80) NULL,
+  pot_size VARCHAR(80) NULL, variant VARCHAR(120) NULL, care_sunlight VARCHAR(180) NULL,
+  care_watering VARCHAR(180) NULL, is_active BOOLEAN NOT NULL DEFAULT TRUE, is_demo BOOLEAN NOT NULL DEFAULT TRUE,
+  is_featured BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+  INDEX(category_id,is_active), INDEX(is_active,created_at),
+  FOREIGN KEY(category_id) REFERENCES categories(id) ON DELETE SET NULL
+);
+CREATE TABLE product_variants (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, product_id BIGINT UNSIGNED NOT NULL, sku VARCHAR(80) NOT NULL UNIQUE,
+  name VARCHAR(120) NOT NULL, price_paise BIGINT UNSIGNED NULL, stock INT UNSIGNED NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE, FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE
+);
+CREATE TABLE product_images (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, product_id BIGINT UNSIGNED NOT NULL, image_path VARCHAR(255) NOT NULL,
+  alt_text VARCHAR(220) NOT NULL, is_primary BOOLEAN NOT NULL DEFAULT FALSE, sort_order SMALLINT NOT NULL DEFAULT 0,
+  FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE, INDEX(product_id,sort_order), UNIQUE KEY(product_id,image_path)
+);
+CREATE TABLE inventory_movements (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, product_id BIGINT UNSIGNED NOT NULL, variant_id BIGINT UNSIGNED NULL, admin_user_id BIGINT UNSIGNED NULL,
+  quantity_change INT NOT NULL, reason VARCHAR(220) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX(product_id,created_at), FOREIGN KEY(product_id) REFERENCES products(id),
+  FOREIGN KEY(variant_id) REFERENCES product_variants(id) ON DELETE SET NULL,
+  FOREIGN KEY(admin_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE carts (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE);
+CREATE TABLE cart_items (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, cart_id BIGINT UNSIGNED NOT NULL, product_id BIGINT UNSIGNED NOT NULL,
+  variant_id BIGINT UNSIGNED NULL, variant_key BIGINT UNSIGNED GENERATED ALWAYS AS (IFNULL(variant_id,0)) STORED,
+  quantity INT UNSIGNED NOT NULL, UNIQUE KEY(cart_id,product_id,variant_key),
+  FOREIGN KEY(cart_id) REFERENCES carts(id) ON DELETE CASCADE,
+  FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE,
+  FOREIGN KEY(variant_id) REFERENCES product_variants(id)
+);
+CREATE TABLE wishlists (user_id BIGINT UNSIGNED NOT NULL, product_id BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id,product_id),
+  FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE, FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE);
+CREATE TABLE coupons (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, code VARCHAR(40) NOT NULL UNIQUE, discount_type ENUM('fixed','percent') NOT NULL,
+  discount_value BIGINT UNSIGNED NOT NULL, minimum_paise BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  starts_at DATETIME NULL, expires_at DATETIME NULL, usage_limit INT UNSIGNED NULL, used_count INT UNSIGNED NOT NULL DEFAULT 0,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE TABLE orders (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_number VARCHAR(32) NOT NULL UNIQUE, user_id BIGINT UNSIGNED NOT NULL,
+  status ENUM('pending_payment','confirmed','processing','shipped','delivered','cancelled','refunded') NOT NULL DEFAULT 'pending_payment',
+  payment_status ENUM('pending','paid','failed','cancelled','refunded') NOT NULL DEFAULT 'pending',
+  subtotal_paise BIGINT UNSIGNED NOT NULL, discount_paise BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  shipping_paise BIGINT UNSIGNED NOT NULL DEFAULT 0, total_paise BIGINT UNSIGNED NOT NULL,
+  coupon_id BIGINT UNSIGNED NULL, shipping_address_snapshot JSON NOT NULL, reservation_expires_at DATETIME NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+  INDEX(user_id,created_at), INDEX(status,payment_status), FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(coupon_id) REFERENCES coupons(id) ON DELETE SET NULL
+);
+CREATE TABLE order_items (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id BIGINT UNSIGNED NOT NULL, product_id BIGINT UNSIGNED NULL,
+  variant_id BIGINT UNSIGNED NULL, variant_snapshot VARCHAR(120) NULL, sku_snapshot VARCHAR(80) NOT NULL, name_snapshot VARCHAR(180) NOT NULL, quantity INT UNSIGNED NOT NULL,
+  unit_price_paise BIGINT UNSIGNED NOT NULL, line_total_paise BIGINT UNSIGNED NOT NULL,
+  FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE, FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE SET NULL,
+  FOREIGN KEY(variant_id) REFERENCES product_variants(id) ON DELETE SET NULL
+);
+CREATE TABLE payments (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id BIGINT UNSIGNED NOT NULL, provider VARCHAR(40) NOT NULL,
+  provider_order_id VARCHAR(120) NULL UNIQUE, provider_payment_id VARCHAR(120) NULL UNIQUE,
+  amount_paise BIGINT UNSIGNED NOT NULL, currency CHAR(3) NOT NULL DEFAULT 'INR',
+  status ENUM('created','pending','paid','failed','cancelled','refunded') NOT NULL DEFAULT 'created',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY(order_id) REFERENCES orders(id), INDEX(order_id,status)
+);
+CREATE TABLE refunds (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id BIGINT UNSIGNED NOT NULL,
+  payment_id BIGINT UNSIGNED NOT NULL UNIQUE, provider_refund_id VARCHAR(120) NULL UNIQUE,
+  amount_paise BIGINT UNSIGNED NOT NULL, status ENUM('requested','pending','processed','failed') NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP,
+  FOREIGN KEY(order_id) REFERENCES orders(id), FOREIGN KEY(payment_id) REFERENCES payments(id)
+);
+CREATE TABLE payment_events (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, payment_id BIGINT UNSIGNED NOT NULL, provider_event_id VARCHAR(140) NOT NULL UNIQUE,
+  event_type VARCHAR(100) NOT NULL, payload JSON NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(payment_id) REFERENCES payments(id)
+);
+CREATE TABLE shipments (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id BIGINT UNSIGNED NOT NULL, carrier VARCHAR(100) NULL,
+  tracking_number VARCHAR(120) NULL, tracking_url VARCHAR(500) NULL, status VARCHAR(50) NOT NULL DEFAULT 'pending',
+  shipped_at DATETIME NULL, delivered_at DATETIME NULL, FOREIGN KEY(order_id) REFERENCES orders(id), UNIQUE KEY(order_id)
+);
+CREATE TABLE coupon_redemptions (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, coupon_id BIGINT UNSIGNED NOT NULL, order_id BIGINT UNSIGNED NOT NULL UNIQUE,
+  user_id BIGINT UNSIGNED NOT NULL, redeemed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(coupon_id) REFERENCES coupons(id), FOREIGN KEY(order_id) REFERENCES orders(id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE reviews (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, product_id BIGINT UNSIGNED NOT NULL, user_id BIGINT UNSIGNED NOT NULL,
+  rating TINYINT UNSIGNED NOT NULL, title VARCHAR(160) NULL, body TEXT NOT NULL, is_approved BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, CHECK(rating BETWEEN 1 AND 5),
+  FOREIGN KEY(product_id) REFERENCES products(id), FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE TABLE password_reset_tokens (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, token_hash CHAR(64) NOT NULL UNIQUE,
+  expires_at DATETIME NOT NULL, used_at DATETIME NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX(user_id,expires_at), FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE auth_attempts (
+  identifier_hash CHAR(64) PRIMARY KEY, attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  window_started_at DATETIME NOT NULL, locked_until DATETIME NULL
+);
+CREATE TABLE settings (`key` VARCHAR(120) PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP);
+CREATE TABLE ad_placements (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, placement_key VARCHAR(80) NOT NULL UNIQUE,
+  provider ENUM('adsense','custom') NOT NULL DEFAULT 'adsense', approved_slot_id VARCHAR(120) NULL,
+  enabled BOOLEAN NOT NULL DEFAULT FALSE, eligible_page VARCHAR(40) NOT NULL
+);
+CREATE TABLE analytics_events (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, order_id BIGINT UNSIGNED NOT NULL,
+  event_type VARCHAR(40) NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY(order_id,event_type), FOREIGN KEY(order_id) REFERENCES orders(id) ON DELETE CASCADE
+);
+CREATE TABLE audit_logs (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, admin_user_id BIGINT UNSIGNED NULL, action VARCHAR(120) NOT NULL,
+  entity_type VARCHAR(100) NOT NULL, entity_id VARCHAR(100) NULL, details JSON NULL,
+  ip_address VARCHAR(45) NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX(admin_user_id,created_at), FOREIGN KEY(admin_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE TABLE banners (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, title VARCHAR(180) NOT NULL, image_path VARCHAR(255) NULL,
+  target_url VARCHAR(500) NULL, is_active BOOLEAN NOT NULL DEFAULT FALSE, sort_order SMALLINT NOT NULL DEFAULT 0
+);
+CREATE TABLE shipping_zones (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, name VARCHAR(120) NOT NULL, postal_prefix CHAR(6) NULL,
+  rate_paise BIGINT UNSIGNED NOT NULL DEFAULT 0, is_active BOOLEAN NOT NULL DEFAULT FALSE, UNIQUE KEY(postal_prefix)
+);
+
+INSERT IGNORE INTO roles(name) VALUES ('customer'),('admin');
+INSERT IGNORE INTO settings(`key`,value) VALUES
+('ads_enabled','0'),('ga4_id',''),('google_ads_conversion_id',''),('cod_enabled','0'),
+('policy_status','Draft - requires owner review before publishing.');
+INSERT IGNORE INTO ad_placements(placement_key,provider,approved_slot_id,enabled,eligible_page) VALUES
+('home_after_hero','adsense',NULL,0,'home'),
+('home_between_sections','adsense',NULL,0,'home'),
+('shop_between_products','adsense',NULL,0,'shop'),
+('category_below_intro','adsense',NULL,0,'category'),
+('product_below_details','adsense',NULL,0,'product'),
+('blog_article_bottom','adsense',NULL,0,'blog');

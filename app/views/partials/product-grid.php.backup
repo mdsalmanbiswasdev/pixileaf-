@@ -1,0 +1,17 @@
+<div class="product-grid">
+<?php foreach ($products as $productIndex=>$product): ?>
+  <?php if (isset($adAfterIndex) && $productIndex===$adAfterIndex): $placementKey='shop_between_products';$currentPage='shop';require APP_PATH.'/views/partials/ad-slot.php'; endif ?>
+  <article class="product-card">
+    <a href="<?= e(product_url($product['slug'])) ?>"><img src="<?= e(product_image($product['image_path'] ?? null)) ?>" alt="<?= e($product['name']) ?> product image"></a>
+    <div class="product-card-body">
+      <?php if (!empty($product['is_demo'])): ?><span class="badge">Demo listing</span><?php endif ?>
+      <h3><a href="<?= e(product_url($product['slug'])) ?>"><?= e($product['name']) ?></a></h3>
+      <div class="price"><?= e(money((int)$product['price_paise'])) ?>
+        <?php if (!empty($product['compare_at_paise'])): ?><span class="old-price"><?= e(money((int)$product['compare_at_paise'])) ?></span><?php endif ?>
+      </div>
+      <div class="muted"><?= (int)$product['stock'] > 0 ? 'Available' : 'Currently unavailable' ?></div>
+      <a class="button button-secondary button-small card-action" href="<?= e(product_url($product['slug'])) ?>">View details</a>
+    </div>
+  </article>
+<?php endforeach ?>
+</div>

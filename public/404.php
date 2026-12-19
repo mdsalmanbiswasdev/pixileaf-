@@ -1,0 +1,2 @@
+<?php http_response_code(404); ?>
+<!doctype html><html lang="en-IN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Page not found | PixiLeaf</title><link rel="stylesheet" href="/assets/css/site.css"></head><body><main class="wrap page-intro empty-state"><h1>That page has wandered off.</h1><p>Let’s get you back to something leafy.</p><a class="button" href="/index.php">Go to PixiLeaf home</a></main></body></html>
